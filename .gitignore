@@ -1,0 +1,9 @@
+n8n_data/
+.env
+.DS_Store
+.venv
+servers.json
+pgpass
+__pycache__/
+*.pyc
+*.mako

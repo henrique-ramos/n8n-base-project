@@ -1,0 +1,172 @@
+name: ${APP_NAME}
+services:
+  database:
+    container_name: ${APP_NAME}-database
+    build: 
+      context: .
+      dockerfile: ./dockerfiles/database/Dockerfile
+    restart: always
+    volumes:
+      - ./entrypoints/init-db.sh:/docker-entrypoint-initdb.d/init-db.sh:ro
+      # - pgdata:/var/lib/postgresql/data
+    environment:
+      - TZ
+      - POSTGRES_DATABASE
+      - POSTGRES_USER
+      - POSTGRES_PASSWORD
+      - POSTGRES_SCHEMA
+      - POSTGRES_DB=${POSTGRES_DATABASE}
+    ports:
+      - ${POSTGRES_PORT}:5432
+    healthcheck:
+      test: ["CMD-SHELL", "sh -c 'pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DATABASE}'"]
+      interval: 10s
+      timeout: 10s
+      retries: 5
+    networks:
+      network:
+        aliases:
+          - database
+
+  pgadmin:
+    container_name: ${APP_NAME}-pgadmin
+    image: dpage/pgadmin4:9.4.0
+    restart: unless-stopped
+    environment:
+      - TZ
+      - PGADMIN_DEFAULT_EMAIL
+      - PGADMIN_DEFAULT_PASSWORD
+      - PGADMIN_CONFIG_SERVER_MODE=False
+      - PGADMIN_CONFIG_MASTER_PASSWORD_REQUIRED=False
+    ports:
+      - ${PGADMIN_PORT}:80
+    entrypoint: /bin/sh -c "chmod 600 /pgpass; /entrypoint.sh;"
+    user: root
+    configs:
+      - source: servers.json
+        target: /pgadmin4/servers.json
+      - source: pgpass
+        target: /pgpass
+    networks:
+      network:
+        aliases:
+          - pgadmin
+  
+  redis:
+    container_name: ${APP_NAME}-redis
+    image: redis:8.0.3
+    restart: always
+    environment:
+      - TZ
+      - REDIS_PASSWORD
+    command: ["redis-server", "--bind", "redis", "--port", "6379", "--requirepass", "${REDIS_PASSWORD}"]
+    ports:
+      - "${REDIS_PORT}:6379"
+    networks:
+      network:
+        aliases:
+          - redis
+
+  app:
+    container_name: ${APP_NAME}-app
+    # A Golden Image é publicada somente para amd64 (necessário em Macs Apple Silicon).
+    platform: linux/amd64
+    build:
+      context: .
+      dockerfile: ./dockerfiles/app/Dockerfile
+      # Stage de desenvolvimento: debugpy + uvicorn --reload.
+      target: dev
+      args:
+        POETRY_GROUPS: main,dev
+      secrets:
+        - azure_account
+        - azure_token
+    restart: always
+    ports:
+      - ${API_PORT}:8000
+      - ${API_DEBUG_PORT}:5678
+    env_file:
+      - .env
+    environment:
+      - TZ
+      - POSTGRES_HOST=database
+      - POSTGRES_PORT=5432
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - PUBSUB_EMULATOR_HOST=pubsub:8085
+      - CLOUDSDK_CONFIG=/gcloud
+    volumes:
+      - ./src:/app/src
+      - ${GOOGLE_APPLICATION_CREDENTIALS_PATH}:/gcloud:ro
+    depends_on:
+      database:
+        condition: service_healthy
+    networks:
+      network:
+        aliases:
+          - app
+  pubsub:
+    container_name: ${APP_NAME}-pubsub
+    image: google/cloud-sdk:533.0.0-emulators
+    restart: always
+    environment:
+      - TZ
+      - GOOGLE_CLOUD_PROJECT
+      - PUBSUB_PAYMENT_RECEIPT_TOPIC
+      - PUBSUB_PAYMENT_RECEIPT_DLT
+      - PUBSUB_PAYMENT_RECEIPT_SUBSCRIPTION
+      - PUBSUB_PAYMENT_CONFIRMATION_TOPIC
+      - PUBSUB_PAYMENT_CONFIRMATION_DLT
+      - PUBSUB_PAYMENT_CONFIRMATION_SUBSCRIPTION
+      - PUBSUB_PROTOCOL_TOPIC
+      - PUBSUB_PROTOCOL_DLT
+      - PUBSUB_PROTOCOL_CORE_SUBSCRIPTION
+      - PUBSUB_NOTIFICATION_TOPIC
+      - PUBSUB_NOTIFICATION_DLT
+      - PUBSUB_NOTIFICATION_CORE_SUBSCRIPTION
+      - PUBSUB_RECEIPT_TOPIC
+      - PUBSUB_RECEIPT_DLT
+      - PUBSUB_RECEIPT_SUBSCRIPTION
+    volumes: 
+      - ./entrypoints/init-pubsub.sh:/init-pubsub.sh
+    entrypoint: ./init-pubsub.sh
+    ports:
+      - ${PUBSUB_EMULATOR_PORT}:8085
+    networks:
+      network:
+        aliases:
+          - pubsub
+# volumes:
+#   pgdata:
+#   pgadmin:
+
+secrets:
+  azure_account:
+    environment: AZURE_ACCOUNT
+  azure_token:
+    environment: AZURE_ACCESSTOKEN
+
+configs:
+  pgpass:
+    content: database:5432:*:${POSTGRES_USER}:${POSTGRES_PASSWORD}
+  servers.json:
+    content: |
+      {
+        "Servers": {
+          "1": {
+            "Group": "Servers",
+            "Name": "E-Protocolo DB Server",
+            "Host": "database",
+            "Port": 5432,
+            "MaintenanceDB": "${POSTGRES_DATABASE}",
+            "Username": "${POSTGRES_USER}",
+            "PassFile": "/pgpass",
+            "SSLMode": "prefer"
+          }
+        }
+      }
+
+networks:
+  network:
+    name: ${APP_NAME}-network
+    driver: bridge
